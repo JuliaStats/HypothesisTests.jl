@@ -225,6 +225,14 @@ function UnequalVarianceTTest(x::AbstractVector{T}, y::AbstractVector{S}, Δμ0:
     varx, vary = var(x), var(y)
     stderr = sqrt(varx/nx + vary/ny)
     t = (xbar-Δμ0)/stderr
-    df = (varx / nx + vary / ny)^2 / ((varx / nx)^2 / (nx - 1) + (vary / ny)^2 / (ny - 1))
+    df = if iszero(varx) && iszero(vary)
+        # The Welch-Satterthwaite equation is 0/0 when both samples are constant. Their
+        # variances are then equal, so use the degrees of freedom of the equal variance
+        # test; with a zero standard error, any positive value gives the same p-value and
+        # confidence interval.
+        oftype(stderr, nx + ny - 2)
+    else
+        (varx / nx + vary / ny)^2 / ((varx / nx)^2 / (nx - 1) + (vary / ny)^2 / (ny - 1))
+    end
     UnequalVarianceTTest(nx, ny, xbar, df, stderr, t, Δμ0)
 end
