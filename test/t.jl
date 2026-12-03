@@ -74,5 +74,15 @@ end
 	@test default_tail(tst) == :both
 	show(IOBuffer(), MIME("text/plain"), tst)
 
+	# Both samples constant: the Welch-Satterthwaite equation is 0/0 (#210)
+	for (x, y) in ((ones(5), 2 * ones(5)), (ones(5), 2 * ones(3)))
+		tst = UnequalVarianceTTest(x, y)
+		tst2 = EqualVarianceTTest(x, y)
+		@test tst.df == tst2.df
+		@test pvalue(tst) == pvalue(tst2) == 0
+		@test confint(tst) == confint(tst2) == (-1.0, -1.0)
+		@test confint(tst; tail=:left) == (-Inf, -1.0)
+		@test occursin("degrees of freedom:       $(tst2.df)", repr("text/plain", tst))
+	end
 end
 end
