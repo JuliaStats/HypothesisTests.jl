@@ -15,6 +15,14 @@ t = @inferred(HypothesisTests.FisherExactTest(1, 1, 1, 1))
 #@test_approx_eq [confint(t; method=:minlike)...] [0.0131, 76.2492]
 show(IOBuffer(), MIME("text/plain"), t)
 
+# Tied tables in the opposite tail must count when the margins are symmetric (#408).
+t = FisherExactTest(7, 16, 16, 7)
+expected = 2 * sum(binomial(big(23), k)^2 for k in 0:7) // binomial(big(46), 23)
+@test pvalue(t; method=:minlike) ≈ Float64(expected)
+for table in ((0, 5, 9, 4), (0, 9, 5, 4))
+    @test pvalue(FisherExactTest(table...); method=:minlike) ≈ 1/34
+end
+
 # http://en.wikipedia.org/wiki/Fisher%27s_exact_test
 t = HypothesisTests.FisherExactTest(1, 9, 11, 3)
 @test t.ω ≈ 0.03720908483238119
