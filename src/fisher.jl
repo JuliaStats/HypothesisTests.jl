@@ -137,6 +137,11 @@ function pvalue_both_minlike(x::FisherExactTest, ω::Float64=1.0)
     if a == c == 0 || b == d == 0
         return 1.0
     end
+    # With equal row or column totals the null distribution is symmetric, so
+    # the minimum-likelihood p-value is the central two-sided p-value.
+    if ω == 1 && (a + b == c + d || a + c == b + d)
+        return pvalue(x; method=:central)
+    end
     dist = FisherNoncentralHypergeometric(a+b, c+d, a+c, ω)
 
     p = pdf(dist, a)
