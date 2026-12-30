@@ -120,11 +120,12 @@ from the same distribution, against the alternative that one tends to exceed the
 See [`MannWhitneyUTest`](@ref) on what that null does and does not assume.
 
 When there are no tied ranks, the exact p-value is computed using the `wilcoxcdf` and `wilcoxccdf`
-functions from the `StatsFuns` package. In the presence of tied ranks, a p-value is computed by exhaustive
-enumeration of the assignments of the pooled midranks to the smaller sample.
+functions from the `StatsFuns` package. In the presence of tied ranks, a p-value is computed from the
+distribution over all assignments of the pooled midranks to the smaller sample, which the shift
+algorithm of Streitberg and Röhmel (1986) builds in polynomial time.
 
-The tied route is bounded by [`MAX_EXACT_ENUMERATION_N`](@ref): beyond it this test
-refuses rather than enumerate indefinitely, and `method = :approximate` is the way on.
+The tied route is bounded by [`MAX_EXACT_TIED_UPDATES`](@ref): beyond it this test refuses,
+and `method = :approximate` is the way on.
 
 Implements: [`pvalue`](@ref), [`confint`](@ref), [`hodgeslehmann`](@ref)
 """
@@ -146,36 +147,30 @@ function show_params(io::IO, x::ExactMannWhitneyUTest, ident)
     println(io, ident, "adjustment for ties:                  ", x.tie_adjustment)
 end
 
-# Enumerate all possible Mann-Whitney U results for a given vector,
-# determining left-and right-tailed p values
-function mwuenumerate(x::ExactMannWhitneyUTest)
-    # Compute sum of ranks of the smaller group
+# Left- and right-tailed p values from the permutation distribution of U given the midranks
+function mwutails(x::ExactMannWhitneyUTest)
     nx = x.nx
     ny = x.ny
-    check_exact_enumeration(nx, ny)
-    if nx <= ny
-        n = nx
-        R = x.U + n*(n + 1)/2
-    else
-        n = ny
-        R = ny*(2 * nx + ny + 1)/2 - x.U
-    end
+    check_exact_tied_cost(nx, ny)
+    m = min(nx, ny)
+    N = nx + ny
+    ranks2 = Int.(2 .* x.ranks)
+    # Doubled sum of ranks of the smaller group
+    t = nx <= ny ? Int(2 * x.U) + m * (m + 1) : m * (2 * nx + ny + 1) - Int(2 * x.U)
 
-    # Compare with sum of ranks of all possible groups of the same size
-    le = gr = tot = 0
-    for comb in combinations(x.ranks, n)
-        Rp = sum(comb)
-        tot += 1
-        le += Rp <= R
-        gr += Rp >= R
+    # Ranking from the other end takes a doubled midrank r to 2(N + 1) - r and exchanges the
+    # tails, so work from the end that puts the sum at or below its mean
+    flip = t > m * (N + 1)
+    if flip
+        ranks2 .= 2 * (N + 1) .- ranks2
+        t = 2 * m * (N + 1) - t
     end
+    total = binomial(big(N), big(m))
+    T = count_type(total)
+    le, gr = subset_tails(ranks2, m, t, T(total))::NTuple{2,Float64}
 
-    # Adjust "less"/"greater" in case the first group was not the smaller one
-    if nx > n
-        le, gr = gr, le
-    end
-
-    (le/tot, gr/tot)
+    # Adjust "less"/"greater" for that, and in case the first group was not the smaller one
+    return xor(flip, nx > ny) ? (gr, le) : (le, gr)
 end
 
 function StatsAPI.pvalue(x::ExactMannWhitneyUTest; tail=:both)
@@ -193,13 +188,13 @@ function StatsAPI.pvalue(x::ExactMannWhitneyUTest; tail=:both)
             wilcoxccdf(x.nx, x.ny, x.U - 1)
         end
     else
-        # Compute exact p-value by enumerating possible ranks in the tied data
+        # Compute exact p-value from the permutation distribution of the tied data
         if tail == :both
-            min(1.0, 2 * minimum(mwuenumerate(x)))
+            min(1.0, 2 * minimum(mwutails(x)))
         elseif tail == :left
-            mwuenumerate(x)[1]
+            mwutails(x)[1]
         else # tail == :right
-            mwuenumerate(x)[2]
+            mwutails(x)[2]
         end
     end
 end
@@ -208,7 +203,7 @@ hodgeslehmann(x::ExactMannWhitneyUTest) = median(cross_differences(x.x, x.y))
 
 # Under ties the achieved coverage is approximate rather than exact: the null
 # distribution inverted here is the untied one, where the tied data has the
-# conditional distribution `mwuenumerate` computes. The classical construction
+# conditional distribution `mwutails` computes. The classical construction
 # inverts the untied one anyway; R declines an exact interval in that case.
 function StatsAPI.confint(x::ExactMannWhitneyUTest; level::Real=0.95, tail=:both)
     alpha = ci_alpha(level, tail)

@@ -110,11 +110,12 @@ alternative that it is not. See [`SignedRankTest`](@ref) on what that null does 
 assume, and on the alternatives the `tail` keyword selects.
 
 When there are no tied ranks, the exact p-value is computed using the `signrankcdf` and `signrankccdf`
-functions from the `StatsFuns` package. In the presence of tied ranks, a p-value is computed by exhaustive
-enumeration of the ``2^n`` sign assignments over the non-zero observations.
+functions from the `StatsFuns` package. In the presence of tied ranks, a p-value is computed from the
+distribution over the ``2^n`` sign assignments of the observed midranks, which the shift algorithm of
+Streitberg and Röhmel (1986) builds in ``O(n^3)`` time.
 
-The tied route is bounded by [`MAX_EXACT_ENUMERATION_N`](@ref): beyond it this test
-refuses rather than enumerate indefinitely, and `method = :approximate` is the way on.
+The tied route is bounded by [`MAX_EXACT_TIED_N`](@ref): beyond it this test refuses, and
+`method = :approximate` is the way on.
 
 Implements: [`pvalue`](@ref), [`confint`](@ref), [`hodgeslehmann`](@ref)
 """
@@ -139,28 +140,18 @@ function show_params(io::IO, x::ExactSignedRankTest, ident)
     println(io, ident, "adjustment for ties:            ", x.tie_adjustment)
 end
 
-# Enumerate all possible Wilcoxon rank-sum results for a given vector, determining left-
-# and right-tailed p values
-function signedrankenumerate(x::ExactSignedRankTest)
-    le = 0
-    gr = 0
+# Left- and right-tailed p values from the permutation distribution of W given the midranks
+function signedranktails(x::ExactSignedRankTest)
     n = length(x.ranks)
-    check_exact_enumeration(n)
-    tot = 2^n
-    for i = 0:tot-1
-        # Interpret bits of i as signs to generate wp for all possible sign combinations
-        Wp = 0
-        b = i
-        j = 1
-        while b != 0
-            Wp += (b & 1)*x.ranks[j]
-            j += 1
-            b >>= 1
-        end
-        le += Wp <= x.W
-        gr += Wp >= x.W
-    end
-    (le/tot, gr/tot)
+    check_exact_tied_cost(n)
+    ranks2 = Int.(2 .* x.ranks)
+    t = Int(2 * x.W)
+    # flipping every sign takes W to sum(ranks) - W, so work from the nearer end
+    flip = 2 * t > sum(ranks2)
+    total = big(2)^n
+    T = count_type(total)
+    le, gr = subset_tails(ranks2, flip ? sum(ranks2) - t : t, T(total))::NTuple{2,Float64}
+    return flip ? (gr, le) : (le, gr)
 end
 
 function StatsAPI.pvalue(x::ExactSignedRankTest; tail=:both)
@@ -185,13 +176,13 @@ function StatsAPI.pvalue(x::ExactSignedRankTest; tail=:both)
             signrankccdf(n, x.W - 1)
         end
     else
-        # Compute exact p-value by enumerating all possible ranks in the tied data
+        # Compute exact p-value from the permutation distribution of the tied data
         if tail == :both
-            min(1, 2 * minimum(signedrankenumerate(x)))
+            min(1, 2 * minimum(signedranktails(x)))
         elseif tail == :left
-            first(signedrankenumerate(x))
+            first(signedranktails(x))
         else
-            last(signedrankenumerate(x))
+            last(signedranktails(x))
         end
     end
 end

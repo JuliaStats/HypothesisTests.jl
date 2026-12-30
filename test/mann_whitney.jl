@@ -1,5 +1,6 @@
 using HypothesisTests, Test
 using HypothesisTests: default_tail, population_param_of_interest
+using StableRNGs
 using Statistics: median
 
 # Callable, and deliberately not a subtype of `Function`. See test/wilcoxon.jl.
@@ -369,9 +370,97 @@ end
         @test HypothesisTests.wilcoxcdf(nx, ny, u) +
               HypothesisTests.wilcoxcdf(nx, ny, nx * ny - u - 1) ≈ 1
     end
-    # the tied branch will not enumerate without bound, though
-    tied = MannWhitneyUTest(repeat([1.0, 2.0], 15), repeat([1.0, 3.0], 15); method=:exact)
-    @test_throws HypothesisTests.ComputationTooLarge pvalue(tied)
+    # and so is the tied branch, which used to be refused past 2^30 rank assignments.
+    # Separated samples have one extreme assignment out of binomial(60, 30).
+    tied = MannWhitneyUTest(repeat([1.0, 2.0], 15), repeat([3.0, 4.0], 15); method=:exact)
+    @test pvalue(tied; tail=:left) == 1 / binomial(Int64(60), Int64(30))
+    @test pvalue(tied; tail=:right) == 1
+end
+
+@testset "Tied exact p-values against counting" begin
+    # every assignment of the pooled midranks to the first sample, one at a time
+    function brute(x)
+        N, le, ge, tot = x.nx + x.ny, 0, 0, 0
+        R = sum(x.ranks[1:x.nx])
+        for s in 0:(2^N - 1)
+            count_ones(s) == x.nx || continue
+            r = sum(x.ranks[i] for i in 1:N if isodd(s >> (i - 1)))
+            tot += 1
+            le += r <= R
+            ge += r >= R
+        end
+        return le / tot, ge / tot
+    end
+    rng = StableRNG(370)
+    for nx in 1:6, ny in 1:6, hi in (2, 5)
+        t = ExactMannWhitneyUTest(rand(rng, 1:hi, nx), rand(rng, 1:(hi + 1), ny))
+        t.tie_adjustment == 0 && continue
+        le, ge = brute(t)
+        @test pvalue(t; tail=:left) === le
+        @test pvalue(t; tail=:right) === ge
+        @test pvalue(t) === min(1.0, 2 * min(le, ge))
+    end
+end
+
+@testset "Large tied samples against products of binomials" begin
+    # With few distinct midranks, all that matters about an assignment is how many of each
+    # go to the first sample, and those choices are counted by a product of binomials.
+    function exact(x)
+        vals = unique(x.ranks)
+        sizes = [count(==(v), x.ranks) for v in vals]
+        R = sum(x.ranks[1:x.nx])
+        function tails(g, left, r)       # over the groups from `g` on, `left` still to deal
+            if g == length(vals)
+                left > sizes[g] && return big.((0, 0))
+                r += left * vals[g]
+                return binomial(big(sizes[g]), left) .* (r <= R, r >= R)
+            end
+            return mapreduce((a, b) -> a .+ b, 0:min(left, sizes[g])) do j
+                binomial(big(sizes[g]), j) .* tails(g + 1, left - j, r + j * vals[g])
+            end
+        end
+        return Float64.(tails(1, x.nx, 0.0) .// binomial(big(x.nx + x.ny), x.nx))
+    end
+    rng = StableRNG(1986)
+    # 65 against 65 is the last balanced design counted in Int128
+    for (nx, ny, shift) in ((16, 18, 0), (16, 18, 1), (25, 20, 0), (25, 20, 1), (3, 60, 1),
+                            (60, 3, 1), (65, 65, 1), (65, 66, 1), (90, 60, 0))
+        t = ExactMannWhitneyUTest(rand(rng, 1:3, nx) .+ shift, rand(rng, 1:3, ny))
+        le, ge = exact(t)
+        @test pvalue(t; tail=:left) ≈ le rtol = 1e-14
+        @test pvalue(t; tail=:right) ≈ ge rtol = 1e-14
+    end
+    @test HypothesisTests.count_type(binomial(big(130), 65)) === Int128
+    @test HypothesisTests.count_type(binomial(big(131), 65)) === Float64
+end
+
+@testset "Degenerate and very unequal tied samples" begin
+    # one against one, tied, is a single value
+    t = ExactMannWhitneyUTest([2.0], [2.0])
+    @test pvalue(t) == pvalue(t; tail=:left) == pvalue(t; tail=:right) == 1
+    # all values equal, in the Float64 range, where the rounded counts sum to just over 1
+    t = ExactMannWhitneyUTest(ones(66), ones(66))
+    @test pvalue(t; tail=:left) <= 1 && pvalue(t; tail=:left) ≈ 1
+    @test pvalue(t; tail=:right) == 1
+    # a single observation: its rank is uniform over the pooled midranks. This design was
+    # always cheap, and the bound must not refuse it now.
+    y = repeat(1:50_000, inner = 2)
+    @test pvalue(ExactMannWhitneyUTest([10], y); tail=:left) == 21 / 100_001
+    @test pvalue(ExactMannWhitneyUTest(y, [10]); tail=:right) == 21 / 100_001
+    @test pvalue(ExactMannWhitneyUTest([49_991], y); tail=:right) == 21 / 100_001
+    @test @inferred(pvalue(ExactMannWhitneyUTest([1, 2, 2], [2, 3]))) isa Float64
+end
+
+@testset "The tied exact p-value is bounded" begin
+    fits(nx, ny) = HypothesisTests.check_exact_tied_cost(nx, ny) === nothing
+    # the enumeration this replaced went up to 2 against 46_339, which must still fit
+    for (nx, ny) in ((240, 240), (100, 769), (20, 4141), (2, 49_998), (1, 10^6))
+        @test fits(nx, ny) && fits(ny, nx)
+    end
+    for (nx, ny) in ((241, 241), (100, 770), (20, 4142), (2, 49_999), (10^6, 10^6))
+        @test_throws HypothesisTests.ComputationTooLarge fits(nx, ny)
+    end
+    @test_throws "nx = 241, ny = 241" pvalue(ExactMannWhitneyUTest(ones(241), ones(241)))
 end
 
 @testset "show past the pairwise bound" begin
