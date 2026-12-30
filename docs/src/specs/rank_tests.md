@@ -87,7 +87,7 @@ when ``v`` has no ties. Both normal approximations reduce the tie pattern to
 ``T`` and use nothing else from it, reaching it through the null variance of their
 statistic ([§2.1](@ref "2.1 Model, estimand, statistic"),
 [§3.1](@ref "3.1 Model, estimand, statistic")). Neither exact distribution uses ``T``: under
-ties the permutation one conditions on the whole multiset of midranks and enumerates
+ties the permutation one conditions on the whole multiset of midranks
 ([§2.2.2](@ref "2.2.2 The permutation distribution"),
 [§3.2.2](@ref "3.2.2 The permutation distribution")).
 
@@ -351,7 +351,7 @@ used in place of section numbers from this point on:
 | name | what it is | available for | cost |
 |:---|:---|:---|:---|
 | **lattice** ([§2.2.1](@ref "2.2.1 The lattice distribution")) | the exact distribution in its untied form, tabulated by a recursion | untied samples only, ``T(\lvert d \rvert) = 0`` | ``O(n^3)`` |
-| **permutation** ([§2.2.2](@ref "2.2.2 The permutation distribution")) | the exact distribution in general, enumerated from the sample | any sample, and the only exact form once ``T(\lvert d \rvert) > 0`` | ``O(2^n)`` |
+| **permutation** ([§2.2.2](@ref "2.2.2 The permutation distribution")) | the exact distribution in general, built from the midranks of the sample | any sample, and the only exact form once ``T(\lvert d \rvert) > 0`` | ``O(n^3)`` |
 | **normal** ([§2.2.3](@ref "2.2.3 The normal approximation")) | an approximation to it, from the moments above | any sample | ``O(n)`` |
 
 The tie pattern decides which forms are *available*; it does not by itself decide which is
@@ -363,10 +363,10 @@ the multiset of midranks the sample produced; absent ties that multiset is
 ``\{1, \dots, n\}`` for *every* sample of size ``n``, so conditioning on it fixes
 nothing, the distribution is unconditional, and it depends on the sample through ``n``
 alone. That special case is the lattice form, tabulated once where the permutation form is
-rebuilt for each sample. On untied data the enumeration of
-[§2.2.2](@ref "2.2.2 The permutation distribution") reproduces the recursion of
-[§2.2.1](@ref "2.2.1 The lattice distribution") to the last digit, at far greater cost, which
-is why the recursion is taken whenever it applies.
+rebuilt for each sample. On untied data the counts of
+[§2.2.2](@ref "2.2.2 The permutation distribution") reproduce the recursion of
+[§2.2.1](@ref "2.2.1 The lattice distribution"), so the recursion, which StatsFuns already
+provides, is taken whenever it applies.
 
 **Choosing between them.** There are two decisions here, and they are of different kinds.
 
@@ -376,11 +376,10 @@ not, so it does not. The two forms agree wherever both apply, and
 [§2.3](@ref "2.3 p-values") reads the same three formulas off either.
 
 **Exact against normal** *is* a choice, and it is where the sample size enters: it trades
-the cost above, prohibitive for the enumeration on a large tied sample, against a p-value
-that is only asymptotically right. An untied sample of any size may still be taken through
-the normal, and a large one usually is. The normal is also the only form that
-responds to ties through ``T``, since the exact distribution conditions on the midranks
-rather than summarising them.
+the cost above against a p-value that is only asymptotically right. An untied sample of any
+size may still be taken through the normal, and a large one usually is. The normal is also
+the only form that responds to ties through ``T``, since the exact distribution conditions on
+the midranks rather than summarising them.
 
 **In this package.** Two types implement the procedure, `ExactSignedRankTest` and
 `ApproximateSignedRankTest`. `SignedRankTest` is not a third: it is a function that ranks
@@ -390,16 +389,16 @@ number of non-zero differences are the only properties of the data that enter:
 | call | ``\lvert d \rvert`` untied | ``\lvert d \rvert`` tied |
 |:---|:---|:---|
 | `SignedRankTest(d)` | lattice for ``n \le 50``, normal above | permutation for ``n \le 15``, normal above |
-| `ExactSignedRankTest(d)` | lattice, no bound | permutation, up to ``n = 30`` |
+| `ExactSignedRankTest(d)` | lattice, no bound | permutation, up to ``n = 1023`` |
 | `ApproximateSignedRankTest(d)` | normal | normal |
 
 Reading the first row: the normal approximation is what `SignedRankTest` falls back on when
 the sample is too large for the exact route it would otherwise take, and ties lower that size
-limit from ``50`` to ``15``, because they replace the lattice recursion with an enumeration
-costing ``2^n``. A sample of ``40`` differences therefore goes exact if untied and normal if
-any two of the ``\lvert d_i \rvert`` are equal. Here ``n`` counts the non-zero differences, so
-the zeros of [§2.1](@ref "2.1 Model, estimand, statistic") are discarded before the rule is
-applied.
+limit from ``50`` to ``15``, for the reason given in
+[§3.2](@ref "3.2 Null distribution of the Mann-Whitney statistic"). A sample of ``40``
+differences therefore goes exact if untied and normal if any two of the
+``\lvert d_i \rvert`` are equal. Here ``n`` counts the non-zero differences, so the zeros of
+[§2.1](@ref "2.1 Model, estimand, statistic") are discarded before the rule is applied.
 
 Because the rule reads the data, a `SignedRankTest` call has no one return type: the same
 expression yields an `ExactSignedRankTest` on one sample and an `ApproximateSignedRankTest`
@@ -408,17 +407,10 @@ which is what an analysis that must reproduce across versions should do; naming 
 directly does the same. A callable, passed `(; n, n_nonzero, ties, tie_adjustment)` and
 returning one of those two symbols, replaces the rule with one of the caller's own.
 
-Forcing the exact route on a large tied sample is declined rather than served slowly. Beyond
-[`MAX_EXACT_ENUMERATION_N`](@ref HypothesisTests.MAX_EXACT_ENUMERATION_N) ``= 30`` non-zero
-differences, `pvalue` on a tied `ExactSignedRankTest` throws
-[`ComputationTooLarge`](@ref HypothesisTests.ComputationTooLarge) naming ``n``
-and pointing at `method = :approximate`, rather than starting an enumeration whose cost
-doubles with every further observation: at ``n = 40`` there would be
-``2^{40} \approx 1.1 \times 10^{12}`` sign patterns, and the call would not return. The
-bound is a property of this enumeration rather than of the problem;
-[§2.2.2](@ref "2.2.2 The permutation distribution") closes with the polynomial algorithm
-that would remove it, proposed as
-[issue #370](https://github.com/JuliaStats/HypothesisTests.jl/issues/370). Only the
+Forcing the exact route on a tied sample is declined only beyond
+[`MAX_EXACT_TIED_N`](@ref HypothesisTests.MAX_EXACT_TIED_N) non-zero differences, where
+`pvalue` throws [`ComputationTooLarge`](@ref HypothesisTests.ComputationTooLarge) naming
+``n`` and pointing at `method = :approximate`. Only the
 p-value is affected. `confint` still returns an interval, since
 [§6.3](@ref "6.3 Exact index") inverts the lattice distribution whether or not the sample is
 tied. Its own cost is bounded separately, as
@@ -487,16 +479,15 @@ directly from the sample in hand, in three steps:
 1. Rank the observed ``|d_i|``, ties included, giving midranks ``R_1, \dots, R_n``. These
    are now fixed numbers, not ``1, \dots, n``.
 2. Under the null each sign is ``\pm`` with probability ``1/2`` independently of ``|D|``,
-   so all ``2^n`` ways of attaching signs to those fixed midranks are equally likely. Walk
-   through all of them, and for each compute the value ``W^+`` would have taken:
+   so all ``2^n`` ways of attaching signs to those fixed midranks are equally likely. Each
+   gives a value ``W^+`` would have taken:
    ``\sum_i \varepsilon_i R_i`` with ``\varepsilon_i \in \{0,1\}`` saying whether
    observation ``i`` was counted as positive.
 3. The resulting multiset of ``2^n`` values, each with weight ``2^{-n}``, *is* the null
    distribution. Tail probabilities are counts of it.
 
-That is, the distribution is not looked up or approximated; it is tabulated by brute force
-from the observed midranks, which is why ties cost ``O(2^n)`` where their absence costs a
-polynomial recursion. Formally,
+That is, the distribution is not looked up or approximated; it is counted from the observed
+midranks. Formally,
 
 ```math
 \mathbb{P}(W^+ \le w) = 2^{-n} \, \#\Bigl\{ \varepsilon \in \{0,1\}^n : \textstyle\sum_i \varepsilon_i R_i \le w \Bigr\} .
@@ -563,23 +554,30 @@ approximation. R's
 [`exactRankTests`](https://cran.r-project.org/package=exactRankTests)`::wilcox.exact` does
 compute it, and this package's tied p-values are tested against it.
 
-It does so by a better algorithm, worth naming because the ``O(2^n)`` above is not intrinsic
-to the problem. ``W^+ = \sum_i \varepsilon_i R_i`` with ``\varepsilon \in \{0,1\}^n`` is a
+**The shift algorithm.** Counting does not require visiting the ``2^n`` sign patterns.
+``W^+ = \sum_i \varepsilon_i R_i`` with ``\varepsilon \in \{0,1\}^n`` is a
 subset-sum count, so the counts that make up the distribution are the coefficients of a
 polynomial: expanding ``\prod_i (1 + z^{2R_i})`` chooses each sign once per factor, and the
 coefficient of ``z^{2w}`` is the number of sign patterns with ``W^+ = w``, the whole
 distribution after division by ``2^n``. The doubled exponents keep the half-integer
-midranks integral. Building
-that product by convolving one factor at a time, each step shifting the running counts by
-``2R_i`` and adding, gives every coefficient in ``O(n \sum_i R_i) = O(n^3)`` operations
-rather than ``O(2^n)``: the **shift algorithm** of
-[Streitberg and Röhmel (1986)](@cite streitberg1986). The gain is not marginal. On a tied
-sample of ``n = 24`` it returns the same two tails some forty times faster, and at
-``n = 60``, where enumerating ``2^{60} \approx 1.2 \times 10^{18}`` sign patterns is out of
-the question, it still finishes in milliseconds. This package enumerates, and bounds the
-enumeration instead ([§9](@ref "9. The rank tests in this package")); adopting the shift
-algorithm would remove that bound rather than raise it, which is proposed as
-[issue #370](https://github.com/JuliaStats/HypothesisTests.jl/issues/370).
+midranks integral. Write ``c_k(v)`` for the coefficient of ``z^v`` after ``k`` factors. Each
+further factor shifts the running counts by ``2R_k`` and adds,
+
+```math
+c_k(v) = c_{k-1}(v) + c_{k-1}(v - 2R_k), \qquad c_0(0) = 1, \quad c_0(v) = 0 \ (v \ne 0),
+```
+
+which gives every coefficient in ``O(n \sum_i R_i) = O(n^3)`` operations: the **shift
+algorithm** of [Streitberg and Röhmel (1986)](@cite streitberg1986), which `wilcox.exact`
+uses too. With midranks ``1, \dots, n`` it is the recursion of
+[§2.2.1](@ref "2.2.1 The lattice distribution").
+
+This package runs it on counts rather than probabilities. No count and no sum of counts
+exceeds ``2^n``, so in 128-bit integers the tails are exact, up to rounding in the final
+division, for ``n \le 126``. Beyond that the counts are carried in `Float64`. The recursion
+only adds nonnegative numbers, so nothing cancels and the relative error of each count is at
+most about ``n`` units of roundoff.
+
 `wilcox.exact`'s one-sided values agree with [§2.3](@ref "2.3 p-values") exactly; so do its
 two-sided ones
 here, but for a reason worth recording: `wilcox.exact` doubles nothing, instead summing the
@@ -757,10 +755,10 @@ negates and reverses both, taking the interval of
 [§8.4](@ref "8.4 Two samples, ties") from ``(-14, -1)`` to ``(1, 14)``.
 
 That the two are interchangeable is what lets an implementation work with whichever is
-convenient, and this package uses the freedom: the tied enumeration of
-[§3.2.2](@ref "3.2.2 The permutation distribution") always enumerates the *smaller*
-sample, since there are fewer subsets to visit, and swaps the two tails afterwards if that
-was ``y``.
+convenient, and this package uses the freedom: the tied recursion of
+[§3.2.2](@ref "3.2.2 The permutation distribution") always counts subsets for the *smaller*
+sample, since there are fewer subset sizes to carry, and swaps the two tails afterwards if
+that was ``y``.
 
 Under the null the pooled midranks are fixed and the ``n_x`` of them falling to ``x`` are
 a simple random sample without replacement, so ``\sum_{i} R_i`` over that sample has
@@ -781,7 +779,7 @@ likely, which is the whole of [§3.2.1](@ref "3.2.1 The lattice distribution") a
 [§2.1.1](@ref "2.1.1 Assumptions"), continuity of ``F_x`` and ``F_y`` is a
 convenience: it makes ties events of probability zero, so the lattice distribution of
 [§3.2.1](@ref "3.2.1 The lattice distribution") applies. Discrete or mixed
-distributions keep exactness through the permutation enumeration of
+distributions keep exactness through the permutation distribution of
 [§3.2.2](@ref "3.2.2 The permutation distribution").
 
 Equality cannot be weakened to ``\mathbb{P}(X > Y) = 1/2``. That weaker statement leaves ``F_x`` and
@@ -799,13 +797,13 @@ that section insists on symmetry and this one on equality.
 
 One exact null distribution and the same three forms as in
 [§2.2](@ref "2.2 Null distribution of the signed rank statistic"), carrying the same names,
-with the enumeration now over rank assignments rather than sign patterns. Write
-``B = \binom{N}{\min(n_x, n_y)}`` for the number of those assignments:
+with the counts now over rank assignments rather than sign patterns. Write
+``m = \min(n_x, n_y)`` for the smaller sample size:
 
 | name | what it is | available for | cost |
 |:---|:---|:---|:---|
 | **lattice** ([§3.2.1](@ref "3.2.1 The lattice distribution")) | the exact distribution in its untied form, tabulated by a recursion | untied pooled samples only, ``T([x; y]) = 0`` | ``O\bigl((n_x n_y)^2\bigr)`` |
-| **permutation** ([§3.2.2](@ref "3.2.2 The permutation distribution")) | the exact distribution in general, enumerated from the sample | any sample, and the only exact form once ``T([x; y]) > 0`` | ``O(B)`` |
+| **permutation** ([§3.2.2](@ref "3.2.2 The permutation distribution")) | the exact distribution in general, built from the midranks of the sample | any sample, and the only exact form once ``T([x; y]) > 0`` | ``O(m^2 N^2)`` |
 | **normal** ([§3.2.3](@ref "3.2.3 The normal approximation")) | an approximation to it, from the moments above | any sample | ``O(N)`` |
 
 **Choosing between them.** Exactly as in
@@ -824,7 +822,7 @@ pooled size are the only properties of the data that enter:
 | call | pooled sample untied | pooled sample tied |
 |:---|:---|:---|
 | `MannWhitneyUTest(x, y)` | lattice for ``N \le 50``, normal above | permutation for ``N \le 10``, normal above |
-| `ExactMannWhitneyUTest(x, y)` | lattice, no bound | permutation, up to ``B = 2^{30}`` |
+| `ExactMannWhitneyUTest(x, y)` | lattice, no bound | permutation, up to about ``240`` against ``240`` |
 | `ApproximateMannWhitneyUTest(x, y)` | normal | normal |
 
 Again the automatic rule turns to the normal approximation once the sample outgrows its exact
@@ -833,15 +831,17 @@ route, and ties lower the size at which that happens, here from ``N \le 50`` to 
 ([§3.1](@ref "3.1 Model, estimand, statistic")).
 
 The two tied thresholds, ``n \le 15`` there and ``N \le 10`` here, are long-standing choices
-of this package rather than two readings of one cost target, and they are not equally strict.
-At the signed rank limit the enumeration visits ``2^{15} = 32\,768`` sign patterns; at the
-Mann-Whitney limit it visits at most ``\binom{10}{5} = 252`` assignments. The two-sample rule
-therefore turns to the approximation a good deal earlier than its own cost requires.
+of this package rather than two readings of one cost target. They date from when both tied
+routes enumerated, and even then were not equally strict: ``2^{15} = 32\,768`` sign patterns
+against at most ``\binom{10}{5} = 252`` assignments. Neither reflects the cost of the present
+recursion, which takes well under a millisecond at either; they are kept so that the default
+result for a given sample does not change.
 
 `method` overrides the rule as it does in
 [§2.2](@ref "2.2 Null distribution of the signed rank statistic"), the callable here being
 passed `(; nx, ny, ties, tie_adjustment)`. Forcing the exact route is declined the same way,
-here when ``B`` exceeds ``2^{30} = 1\,073\,741\,824`` assignments: `pvalue` throws
+here when the recursion could take more than
+[`MAX_EXACT_TIED_UPDATES`](@ref HypothesisTests.MAX_EXACT_TIED_UPDATES) steps: `pvalue` throws
 [`ComputationTooLarge`](@ref HypothesisTests.ComputationTooLarge) naming ``n_x`` and ``n_y``.
 This bound does not reach `confint`, which inverts the untied lattice whichever route the
 p-value took, but the exact interval carries a bound of its own: see
@@ -879,7 +879,7 @@ that the two agree is worth checking, and they do, to floating-point precision a
 attainable ``u`` for ``n_x, n_y \le 7``.
 
 Ties are handled as in [§2.2.2](@ref "2.2.2 The permutation distribution"), by this package's own
-enumeration, on the routing of
+recursion, on the routing of
 [§3.2](@ref "3.2 Null distribution of the Mann-Whitney statistic"). Neither StatsFuns nor
 base R offers it; `exactRankTests` does, as
 [§2.2.2](@ref "2.2.2 The permutation distribution") records.
@@ -889,10 +889,21 @@ base R offers it; `exactRankTests` does, as
 The recipe of [§2.2.2](@ref "2.2.2 The permutation distribution") carries over with the sign
 patterns replaced by group assignments. Rank the pooled sample, ties included, fixing the
 ``N`` midranks. Under the null the two samples are exchangeable, so every way of dealing
-``\min(n_x, n_y)`` of those fixed midranks to the smaller sample is equally likely; walk
-through all ``\binom{N}{\min(n_x, n_y)}`` of them, compute the ``U`` each would give, and
-the resulting multiset, each member weighted equally, is the null distribution. The same
-three p-value formulas then follow.
+``m = \min(n_x, n_y)`` of those fixed midranks to the smaller sample is equally likely, and
+the ``U`` each of the ``\binom{N}{m}`` ways would give, weighted equally, is the null
+distribution. The same three p-value formulas then follow.
+
+The shift algorithm carries over as well, with the subset size as a second index: if
+``c_k(j, v)`` counts the ways to choose ``j`` of the first ``k`` midranks with doubled sum
+``v``, then
+
+```math
+c_k(j, v) = c_{k-1}(j, v) + c_{k-1}(j - 1, v - 2R_k),
+```
+
+and ``c_N(m, \cdot) / \binom{N}{m}`` is the distribution of the doubled rank sum of the smaller
+sample. The counts are held as in the one-sample case, here in 128-bit integers for balanced
+samples up to ``65`` against ``65``.
 
 On ``x = (1, 2)`` against ``y = (2, 3, 4)`` the pooled midranks are
 ``(1,\, 2.5,\, 2.5,\, 4,\, 5)``, the two ``2``s sharing positions ``2`` and ``3``.
@@ -1594,7 +1605,7 @@ julia> length(HypothesisTests.walsh_averages(filter(!iszero, d)))
 |:---|:---|
 | ``\hat\theta`` | `0.5` |
 | number of pairwise estimates ([§6.6](@ref "6.6 Zeros, ties, and degeneracy")) | `120` = ``15 \cdot 16 / 2``, against `210` = ``20 \cdot 21 / 2`` if zeros were retained |
-| two-sided p-value ([§2.3](@ref "2.3 p-values"), tied branch) | `0.30719`, by the enumeration of [§2.2.2](@ref "2.2.2 The permutation distribution") |
+| two-sided p-value ([§2.3](@ref "2.3 p-values"), tied branch) | `0.30719`, by the shift algorithm of [§2.2.2](@ref "2.2.2 The permutation distribution") |
 
 ### 8.3 Two samples, no ties
 
@@ -1730,10 +1741,11 @@ routes are this package's own, and are bounded rather than corrected.
     [§4.1](@ref "4.1 Definitions") rather than found by selection as that section describes,
     which bounds the usable sample size at
     [`MAX_PAIRWISE_ESTIMATES`](@ref HypothesisTests.MAX_PAIRWISE_ESTIMATES) of them.
-  - The tied enumerations of [§2.2.2](@ref "2.2.2 The permutation distribution") and
+  - The tied recursions of [§2.2.2](@ref "2.2.2 The permutation distribution") and
     [§3.2.2](@ref "3.2.2 The permutation distribution") are bounded by
-    [`MAX_EXACT_ENUMERATION_N`](@ref HypothesisTests.MAX_EXACT_ENUMERATION_N), past which the
-    p-value is refused rather than computed.
+    [`MAX_EXACT_TIED_N`](@ref HypothesisTests.MAX_EXACT_TIED_N) and
+    [`MAX_EXACT_TIED_UPDATES`](@ref HypothesisTests.MAX_EXACT_TIED_UPDATES) respectively, past
+    which the p-value is refused rather than computed.
   - Inverting the exact null distribution of [§6.3](@ref "6.3 Exact index") runs a lattice
     recursion per bisection step, which the definition there does not charge for. The
     two-sample recursion is the expensive one and is bounded separately, below the
@@ -1743,9 +1755,9 @@ routes are this package's own, and are bounded rather than corrected.
     [§6.4](@ref "6.4 Normal-approximation index"), which inverts a closed form, is not. The
     one-sample recursion is cheap enough that the materialisation bound is the only one its
     exact interval meets.
-  - Under ties an `Exact*` test enumerates for its p-value but inverts the untied lattice for
-    its interval, so the two disagree about ties. That is the classical construction, and
-    [§6.6](@ref "6.6 Zeros, ties, and degeneracy") says which way it errs.
+  - Under ties an `Exact*` test takes its p-value from the permutation distribution but inverts
+    the untied lattice for its interval, so the two disagree about ties. That is the classical
+    construction, and [§6.6](@ref "6.6 Zeros, ties, and degeneracy") says which way it errs.
 
 ## 10. References
 

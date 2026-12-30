@@ -2,7 +2,8 @@
 # Machinery shared by the Wilcoxon signed rank and Mann-Whitney U tests:
 # selection of the exact/approximate method, the pairwise estimates that the
 # distribution-free intervals and the point estimates are read off, the two index
-# rules used to invert the test, and bounds on the cost of both.
+# rules used to invert the test, the tied exact null distributions, and bounds on the
+# cost of all of these.
 
 export hodgeslehmann
 
@@ -51,57 +52,116 @@ end
 # StatsFuns 2.2.1 is what makes that a settled question rather than a bound here.
 # See JuliaStats/StatsFuns.jl#219 and #220.
 #
-# What does still need bounding is this package's own tied-data enumeration, and
-# the pairwise estimates the intervals are read off. Both are cost, not correctness.
+# What does still need bounding is this package's own tied-data recursion, and the
+# pairwise estimates the intervals are read off.
 
 """
-Bound on the tied-data enumerations, which is where an exact rank test computes its p-value
-when the tie total is not zero.
+Largest number of non-zero observations for which a tied exact signed rank p-value is
+computed.
 
-The signed rank test enumerates ``2^n`` sign assignments over its ``n`` non-zero
-observations, and refuses past `n = MAX_EXACT_ENUMERATION_N`. The Mann-Whitney test
-enumerates ``\\binom{n_x + n_y}{\\min(n_x, n_y)}`` rank assignments, so the bound is on that
-count rather than on the sample size: it refuses once there are more than
-`2^MAX_EXACT_ENUMERATION_N` of them. Either way the p-value raises rather than run for an
-unbounded time, and `method = :approximate` is the way on.
+The bound is on range rather than on cost. The recursion counts sign assignments, of which
+there are ``2^n``: in `Int128`, exactly, while that total fits (`n ≤ 126`), and in `Float64`
+beyond. `n = 1023` is the last size at which ``2^n`` is a finite `Float64`. There the p-value
+takes about 0.1 s and 4 MB. Past it the p-value raises, and `method = :approximate` is the
+way on.
 
-`confint` does not enumerate, since it inverts the tie-free distribution whichever route the
-p-value took, so this bound does not reach it. Its own cost is bounded by
-[`MAX_EXACT_CI_ESTIMATES`](@ref). See #7.
-
-At the bound itself a tied signed rank p-value takes about 14 s over its ``2^{30}`` sign
-assignments, and the largest balanced split it admits, 16 against 16, about 20 s over
-`binomial(32, 16)` rank assignments. One observation further doubles both.
+`confint` does not run this recursion, since it inverts the tie-free distribution whichever
+route the p-value took, so this bound does not reach it. See #370.
 """
-const MAX_EXACT_ENUMERATION_N = 30
+const MAX_EXACT_TIED_N = 1023
 
-function check_exact_enumeration(n::Integer)
-    n <= MAX_EXACT_ENUMERATION_N && return nothing
+"""
+Largest number of count updates a tied exact Mann-Whitney p-value may take.
+
+With ``m = \\min(n_x, n_y)`` and ``N = n_x + n_y``, the recursion makes at most
+``(N - m + 1) \\sum_{j=0}^{m-1} (\\min(m(N + 1), 2Nj) + 1)`` updates, about
+``\\tfrac{3}{4} m^2 N (N - m)`` for large ``m``, and it is this number that is bounded. The
+largest balanced design admitted is 240 against 240, which takes about 1 s and 220 MB.
+Unequal designs are admitted further, 20 against 4141 for one, in similar time and less
+memory. Past the bound the p-value raises, and `method = :approximate` is the way on.
+
+As with [`MAX_EXACT_TIED_N`](@ref), `confint` is not affected. See #370.
+"""
+const MAX_EXACT_TIED_UPDATES = 5_000_000_000
+
+function check_exact_tied_cost(n::Integer)
+    n <= MAX_EXACT_TIED_N && return nothing
     throw(ComputationTooLarge(
-        "an exact test with ties enumerates all 2^n sign assignments, which is not " *
-        "feasible for n = $n non-zero observations (limit " *
-        "MAX_EXACT_ENUMERATION_N = $MAX_EXACT_ENUMERATION_N). Pass `method = :approximate`."))
+        "an exact test with ties counts all 2^n sign assignments, and that number is " *
+        "beyond the range of Float64 for n = $n non-zero observations (limit " *
+        "MAX_EXACT_TIED_N = $MAX_EXACT_TIED_N). Pass `method = :approximate`."))
 end
 
-function check_exact_enumeration(nx::Integer, ny::Integer)
-    count = rank_binomial(nx, ny)
-    (count !== nothing && count <= Int128(2)^MAX_EXACT_ENUMERATION_N) && return nothing
+function check_exact_tied_cost(nx::Integer, ny::Integer)
+    # `Int128`, since the product overflows `Int` for sizes a caller can hold in memory
+    m, N = Int128(min(nx, ny)), Int128(nx) + ny
+    updates = (N - m + 1) * sum(j -> min(m * (N + 1), 2 * N * j) + 1, 0:(m - 1); init = Int128(0))
+    updates <= MAX_EXACT_TIED_UPDATES && return nothing
     throw(ComputationTooLarge(
-        "an exact test with ties enumerates all binomial(nx + ny, min(nx, ny)) rank " *
-        "assignments, which is not feasible for nx = $nx, ny = $ny (limit " *
-        "2^MAX_EXACT_ENUMERATION_N = $(Int128(2)^MAX_EXACT_ENUMERATION_N)). " *
+        "an exact test with ties would take up to $updates count updates for nx = $nx, " *
+        "ny = $ny (limit MAX_EXACT_TIED_UPDATES = $MAX_EXACT_TIED_UPDATES). " *
         "Pass `method = :approximate`."))
 end
 
-# `binomial(nx + ny, nx)`, or `nothing` when it is too large to represent, which is
-# itself an answer, since every bound we compare it against is far smaller.
-function rank_binomial(nx::Integer, ny::Integer)
-    try
-        return binomial(Int128(nx + ny), Int128(min(nx, ny)))
-    catch err
-        err isa OverflowError && return nothing
-        rethrow()
+## TIED EXACT NULL DISTRIBUTIONS
+#
+# Given the midranks, both statistics are sums over a random subset of them, so their null
+# distributions are subset counts. The shift algorithm of Streitberg and Röhmel (1986)
+# takes the midranks one at a time: the subsets with sum `w` are those without the new
+# midrank `r`, and those with it, which had sum `w - r` before. Midranks are half-integers
+# at worst, so everything below is in doubled midranks and indexes arrays directly.
+#
+# No count, and no partial sum of counts, exceeds the total number of subsets, since the
+# subsets counted at any step extend to different complete ones by a fixed choice of later
+# midranks. So when that total fits in `Int128` nothing here can overflow and the tails are
+# exact up to the final division. Beyond that the same recursion runs in `Float64`: it only
+# ever adds nonnegative numbers, so nothing cancels, and the relative error of a count stays
+# within about one `eps() / 2` per midrank. The upper tail is a difference from the total,
+# which is why the callers put `t` at or below the mean: that keeps the upper tail from being
+# tiny relative to the total (it is at least `1 / N` for `N` midranks), so little is lost in
+# the subtraction. The two bounds above keep the total finite there.
+count_type(total::Integer) = total <= typemax(Int128) ? Int128 : Float64
+
+# `(P(sum <= t), P(sum >= t))` from the counts of the subsets with sum `0:t`
+function count_tails(counts::AbstractVector, total)
+    le = sum(counts)
+    # in `Float64` the rounded sum can exceed the rounded total when all midranks are tied
+    return (min(le / total, 1.0), (total - (le - last(counts))) / total)
+end
+
+# Tails at `t` of the sum over a uniformly random subset of `ranks2`
+function subset_tails(ranks2::Vector{Int}, t::Int, total::T) where T<:Real
+    counts = zeros(T, t + 1)
+    counts[1] = 1
+    top = 0                         # largest sum reached so far, capped at `t`
+    for r in ranks2
+        top = min(top + r, t)
+        # downwards, so that the counts read are still those without `r`
+        @inbounds for w in top:-1:r
+            counts[w + 1] += counts[w - r + 1]
+        end
     end
+    return count_tails(counts, total)
+end
+
+# Tails at `t` of the sum over a uniformly random subset of `ranks2` of size `m`
+function subset_tails(ranks2::Vector{Int}, m::Int, t::Int, total::T) where T<:Real
+    N = length(ranks2)
+    counts = zeros(T, t + 1, m + 1) # column `j + 1` counts the subsets of size `j`
+    counts[1, 1] = 1
+    top = zeros(Int, m + 1)         # largest sum reached in each column, capped at `t`
+    for (k, r) in enumerate(ranks2)
+        # sizes from which `m` can still be reached with the `N - k` midranks to come,
+        # downwards for the same reason as above
+        for j in min(k, m):-1:max(1, m - N + k)
+            hi = min(top[j] + r, t)
+            @inbounds @simd for w in r:hi
+                counts[w + 1, j + 1] += counts[w - r + 1, j]
+            end
+            top[j + 1] = max(top[j + 1], hi)
+        end
+    end
+    return count_tails(@view(counts[:, m + 1]), total)
 end
 
 ## PAIRWISE ESTIMATES

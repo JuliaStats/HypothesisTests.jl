@@ -1,5 +1,7 @@
 using HypothesisTests, Test
 using HypothesisTests: default_tail, population_param_of_interest
+using Distributions: Binomial, ccdf, cdf
+using StableRNGs
 using Statistics: median
 
 # A parameterised route rule written the natural way, as a struct you can store, reuse
@@ -162,7 +164,7 @@ end
 
 @testset "Tests for automatic selection" begin
     @test abs(@inferred(pvalue(SignedRankTest([1:10;], [2:2:20;]))) - 0.0020) <= 1e-4
-    # 2/2^10 exactly, from the tied enumeration; the approximate route gives
+    # 2/2^10 exactly, from the tied distribution; the approximate route gives
     # 0.0019042, which an atol of 1e-4 against 0.0020 would also have accepted
     @test @inferred(pvalue(SignedRankTest([1:10;], [2:11;]))) == 0.001953125
 	@test default_tail(SignedRankTest([1:10;], [2:2:20;])) == :both
@@ -243,7 +245,7 @@ end
 
 @testset "Tied one-sided p-values against exactRankTests" begin
     # R's exactRankTests::wilcox.exact computes the same conditional distribution as the
-    # tied enumeration here. Its one-sided p-values are convention-free and pin ours
+    # tied route here. Its one-sided p-values are convention-free and pin ours
     # exactly; its two-sided can differ from doubling only where the conditional
     # distribution is asymmetric, which the sign-flip symmetry rules out one-sample.
     h = [1, 2, 3, 4, 5, 6, 7, 10, 10, 10, 10, 10, 13, 14, 15] .- 10.1
@@ -508,22 +510,21 @@ end
     @test HypothesisTests.cross_differences(ZeroBasedVector([3.0]), ZeroBasedVector([1.0])) == [2.0]
 end
 
-@testset "Enumeration and pairwise estimates are bounded" begin
+@testset "Tied recursion and pairwise estimates are bounded" begin
     @test HypothesisTests.MAX_PAIRWISE_ESTIMATES == 1_000_000
     @test HypothesisTests.check_estimate_count(10, "Walsh averages") === nothing
     @test_throws HypothesisTests.ComputationTooLarge HypothesisTests.check_estimate_count(10^7, "Walsh averages")
 
-    # the enumeration bound bites at exactly MAX_EXACT_ENUMERATION_N non-zero values
-    N = HypothesisTests.MAX_EXACT_ENUMERATION_N
-    @test N == 30
-    @test HypothesisTests.check_exact_enumeration(N) === nothing
-    @test_throws HypothesisTests.ComputationTooLarge HypothesisTests.check_exact_enumeration(N + 1)
-    # and on the two-sample side at binomial(nx + ny, min(nx, ny)) > 2^N
-    @test HypothesisTests.check_exact_enumeration(2, 2) === nothing
-    @test_throws HypothesisTests.ComputationTooLarge HypothesisTests.check_exact_enumeration(30, 30)
-    # a binomial too large to represent is bounded rather than thrown from
-    @test HypothesisTests.rank_binomial(10^6, 10^6) === nothing
-    @test_throws HypothesisTests.ComputationTooLarge HypothesisTests.check_exact_enumeration(10^6, 10^6)
+    # the tied signed rank bound is the last n at which 2^n is a finite Float64, and the
+    # recursion still works there: negating a sample swaps its two tails
+    N = HypothesisTests.MAX_EXACT_TIED_N
+    @test isfinite(2.0^N) && isinf(2.0^(N + 1))
+    @test HypothesisTests.check_exact_tied_cost(N) === nothing
+    @test_throws HypothesisTests.ComputationTooLarge HypothesisTests.check_exact_tied_cost(N + 1)
+    edge = [(isodd(i) ? 1.0 : -1.0) * cld(i, 3) for i in 1:N]
+    @test 0 < pvalue(ExactSignedRankTest(edge); tail=:left) < 1
+    @test pvalue(ExactSignedRankTest(edge); tail=:left) == pvalue(ExactSignedRankTest(-edge); tail=:right)
+    @test_throws "method = :approximate" pvalue(ExactSignedRankTest([edge; 1.0]))
 
     # The signed rank exact interval carries no time bound of its own: the bisection is
     # cheap enough that the memory bound above is the one it meets. n = 300 forms
@@ -558,9 +559,74 @@ end
                   HypothesisTests.signrankcdf(n, M - w - 1) ≈ 1
         end
     end
-    # the tied branch will not enumerate without bound, though
-    tied = repeat([1.0, 2.0], 20)
-    @test_throws HypothesisTests.ComputationTooLarge pvalue(SignedRankTest(tied; method=:exact))
+    # and so does the tied branch, which used to be refused past n = 30. All forty values
+    # are positive, so W is at its maximum and one sign assignment in 2^40 reaches it.
+    tied = SignedRankTest(repeat([1.0, 2.0], 20); method=:exact)
+    @test pvalue(tied; tail=:right) == 2.0^-40
+    @test pvalue(tied; tail=:left) == 1
+end
+
+@testset "Tied exact p-values against counting" begin
+    # every sign assignment, one at a time
+    function brute(x)
+        n, le, ge = length(x.ranks), 0, 0
+        for s in 0:(2^n - 1)
+            w = sum(x.ranks[i] for i in 1:n if isodd(s >> (i - 1)); init = 0.0)
+            le += w <= x.W
+            ge += w >= x.W
+        end
+        return le / 2^n, ge / 2^n
+    end
+    rng = StableRNG(370)
+    for n in 2:10, hi in (1, 2, 4, 8), _ in 1:3
+        t = ExactSignedRankTest(rand(rng, -hi:hi, n))      # zeros and ties
+        t.tie_adjustment == 0 && continue
+        le, ge = brute(t)
+        @test pvalue(t; tail=:left) === le
+        @test pvalue(t; tail=:right) === ge
+        @test pvalue(t) === min(1.0, 2 * min(le, ge))
+    end
+end
+
+@testset "Large tied samples against BigInt polynomial multiplication" begin
+    # The number of sign assignments with doubled statistic v is the coefficient of z^v in
+    # prod(1 + z^(2R_i)). At z = 2^(n + 1) no coefficient reaches the next one, so the
+    # whole distribution is the base-z digits of one integer, and a sum of digits is a
+    # residue modulo z - 1.
+    function poly(x)
+        K = length(x.ranks) + 1
+        G = prod(1 + big(2)^(K * Int(2r)) for r in x.ranks)
+        t = Int(2 * x.W)
+        le = (G & (big(2)^(K * (t + 1)) - 1)) % (big(2)^K - 1)
+        ge = (G >> (K * t)) % (big(2)^K - 1)
+        return Float64(le // big(2)^(K - 1)), Float64(ge // big(2)^(K - 1))
+    end
+    rng = StableRNG(1986)
+    # 126 is the last size counted in Int128, 127 the first in Float64
+    for n in (31, 40, 63, 64, 126, 127, 160), shift in (0, 3)
+        x = rand(rng, -9:9, n) .+ shift .+ 0.5
+        t = ExactSignedRankTest(x)
+        le, ge = poly(t)
+        # two conversions and a division, plus the rounding of the counts beyond 126
+        @test pvalue(t; tail=:left) ≈ le rtol = 1e-14
+        @test pvalue(t; tail=:right) ≈ ge rtol = 1e-14
+    end
+    @test HypothesisTests.count_type(big(2)^126) === Int128
+    @test HypothesisTests.count_type(big(2)^127) === Float64
+end
+
+@testset "Degenerate tied samples" begin
+    # no non-zero difference, and one
+    for tail in (:both, :left, :right)
+        @test pvalue(ExactSignedRankTest(zeros(5)); tail=tail) == 1
+    end
+    @test HypothesisTests.signedranktails(ExactSignedRankTest(zeros(5))) == (1.0, 1.0)
+    @test HypothesisTests.signedranktails(ExactSignedRankTest([0.0, -2.0])) == (0.5, 1.0)
+    # all |d| equal: W+ is the common midrank times a Binomial(n, 1/2) count
+    x = [fill(3, 25); fill(-3, 15)]
+    @test pvalue(ExactSignedRankTest(x); tail=:right) ≈ ccdf(Binomial(40, 0.5), 24)
+    @test pvalue(ExactSignedRankTest(x); tail=:left) ≈ cdf(Binomial(40, 0.5), 25)
+    @test @inferred(pvalue(ExactSignedRankTest(x))) isa Float64
 end
 
 @testset "AbstractVector inputs" begin
