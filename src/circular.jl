@@ -167,7 +167,7 @@ function StatsAPI.pvalue(x::FisherTLinearAssociation; tail=:both)
                 d += st[tp[j]]*cp[j]
             end
             Tp = a*b-c*d
-            greater += tail == :both ? abs(Tp) > T :
+            greater += tail == :both ? abs(Tp) > abs(T) :
                        tail == :left ? Tp < T :
                        tail == :right ? Tp > T :
                        throw(ArgumentError("tail=$(tail) is invalid"))

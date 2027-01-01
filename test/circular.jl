@@ -34,6 +34,11 @@ wind_direction_12pm =
     @test abs(pvalue(t) - 0.01) < 0.01
     @test default_tail(t) == :both
     show(IOBuffer(), MIME("text/plain"), t)
+
+    # Reversing one direction only changes the sign of the association
+    t = FisherTLinearAssociation(wind_direction_6am, -wind_direction_12pm)
+    @test abs(t.rho_t + 0.191) < 0.001
+    @test abs(pvalue(t) - 0.01) < 0.01
 end
 
 @testset "Jammaladak, 2001 example 8.1" begin
